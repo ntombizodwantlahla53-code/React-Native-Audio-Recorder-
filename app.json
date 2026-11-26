@@ -1,5 +1,13 @@
 {
   "expo": {
+     "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow AudioRecorder to use your microphone."
+        }
+      ]
+    ],
     "name": "AudioRecorder",
     "slug": "AudioRecorder",
     "version": "1.0.0",
@@ -20,6 +28,9 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-audio"
+    ]
   }
 }
