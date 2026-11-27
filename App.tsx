@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import {Alert,Modal,SafeAreaView,ScrollView,StyleSheet,Text,TextInput,TouchableOpacity,View,} from "react-native";
+import {Alert,Modal,SafeAreaView,ScrollView,StyleSheet,Text,TextInput,TouchableOpacity,View,Platform} from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { File } from "expo-file-system";
 import {AudioModule,RecordingPresets,setAudioModeAsync,useAudioRecorder,useAudioRecorderState,useAudioPlayer,useAudioPlayerStatus,} from "expo-audio";
@@ -35,10 +35,14 @@ interface VoiceNote {
 const STORAGE_KEY = "voiceNotes";
 
 export default function App() {
-  const recorder = useAudioRecorder({
-    ...RecordingPresets.HIGH_QUALITY,
-    directory: "document",
-  });
+  const recorder = useAudioRecorder(
+    Platform.OS === "web"
+      ? RecordingPresets.HIGH_QUALITY
+      : {
+          ...RecordingPresets.HIGH_QUALITY,
+          directory: "document",
+        }
+  );
 
   const recorderState = useAudioRecorderState(recorder);
 
@@ -51,8 +55,14 @@ export default function App() {
 
   const [renameNote, setRenameNote] = useState<VoiceNote | null>(null);
   const [newName, setNewName] = useState("");
-
   const [loading, setLoading] = useState(true);
+  function showMessage(title: string, message: string) {
+    if (Platform.OS === "web") {
+      window.alert(`${title}\n\n${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  }
 
   useEffect(() => {
     loadNotes();
@@ -70,24 +80,24 @@ export default function App() {
         setNotes(JSON.parse(savedNotes));
       }
     } catch (error) {
-      Alert.alert("Error", "Could not load your recordings.");
+      showMessage("Error", "Could not load your recordings.");
     } finally {
       setLoading(false);
     }
   }
   async function saveNotes(updatedNotes: VoiceNote[]) {
-    setNotes(updatedNotes);
     await AsyncStorage.setItem(
       STORAGE_KEY,
       JSON.stringify(updatedNotes)
     );
+    setNotes(updatedNotes);
   }
   async function startRecording() {
     try {
       const permission =
         await AudioModule.requestRecordingPermissionsAsync();
       if (!permission.granted) {
-        Alert.alert(
+        showMessage(
           "Permission required",
           "Please allow microphone access to record audio."
         );
@@ -101,18 +111,27 @@ export default function App() {
       await recorder.prepareToRecordAsync();
       recorder.record();
     } catch (error) {
-      Alert.alert("Error", "Could not start recording.");
+      console.log("Recording start error:", error);
+
+      showMessage(
+        "Recording error",
+        error instanceof Error ? error.message : String(error)
+      );
     }
   }
   async function stopRecording() {
     try {
       const duration = Math.round(
-        recorder.getStatus().durationMillis / 1000
+        recorderState.durationMillis / 1000
       );
       await recorder.stop();
       const uri = recorder.uri;
+      console.log("Recording URI:", uri);
       if (!uri) {
-        Alert.alert("Error", "Recording could not be saved.");
+        showMessage(
+          "Error",
+          "No recording file was created. Please try recording again."
+        );
         return;
       }
       const newNote: VoiceNote = {
@@ -123,35 +142,63 @@ export default function App() {
         duration: duration,
       };
 
-      await saveNotes([newNote, ...notes]);
-      Alert.alert("Saved", "Your voice note has been saved.");
+      const updatedNotes = [newNote, ...notes];
+
+      await saveNotes(updatedNotes);
+
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+      });
+
+      showMessage("Saved", "Your voice note has been saved.");
     } catch (error) {
-      Alert.alert("Error", "Could not save recording.");
+      console.log("Recording save error:", error);
+
+      showMessage(
+        "Recording error",
+        error instanceof Error ? error.message : String(error)
+      );
     }
   }
-  
-function playNote(note: VoiceNote) {
-  if (playingNoteId === note.id) {
-    if (playerStatus.playing) {
+
+  function playNote(note: VoiceNote) {
+    try {
+      if (!note.uri) {
+        showMessage("Error", "Recording file not found.");
+        return;
+      }
+
+      if (playingNoteId === note.id) {
+        if (playerStatus.playing) {
+          player.pause();
+        } else {
+          player.play();
+        }
+      } else {
+        player.replace(note.uri);
+        setPlayingNoteId(note.id);
+        player.play();
+      }
+    } catch (error) {
+      console.log("Playback error:", error);
+      showMessage("Error", "Could not play recording.");
+    }
+  }
+
+  async function stopPlayback() {
+    try {
       player.pause();
-    } else {
-      player.play();
+      await player.seekTo(0);
+      setPlayingNoteId(null);
+    } catch (error) {
+      console.log("Stop playback error:", error);
     }
-  } else {
-    player.replace(note.uri);
-    player.play();
-    setPlayingNoteId(note.id);
   }
-}
-async function stopPlayback() {
-  player.pause();
-  await player.seekTo(0);
-  setPlayingNoteId(null);
-}
 
   async function renameRecording() {
     if (!renameNote || !newName.trim()) {
-      Alert.alert("Name required", "Please enter a recording name.");
+      showMessage("Name required", "Please enter a recording name.");
       return;
     }
 
@@ -165,10 +212,20 @@ async function stopPlayback() {
       setRenameNote(null);
       setNewName("");
     } catch (error) {
-      Alert.alert("Error", "Could not rename recording.");
+      showMessage("Error", "Could not rename recording.");
     }
   }
   function confirmDelete(note: VoiceNote) {
+    if (Platform.OS === "web") {
+      const confirmed = window.confirm(
+        `Delete "${note.name}"?`
+      );
+      if (confirmed) {
+        deleteRecording(note);
+      }
+      return;
+    }
+
     Alert.alert(
       "Delete recording",
       `Delete "${note.name}"?`,
@@ -186,30 +243,34 @@ async function stopPlayback() {
     );
   }
   async function deleteRecording(note: VoiceNote) {
-  try {
-    if (playingNoteId === note.id) {
-      await stopPlayback();
-    }
-    const updatedNotes = notes.filter(
-      (item) => item.id !== note.id
-    );
-    await AsyncStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(updatedNotes)
-    );
-    setNotes(updatedNotes);
     try {
-      const audioFile = new File(note.uri);
-      if (audioFile.exists) {
-        audioFile.delete();
+      if (playingNoteId === note.id) {
+        await stopPlayback();
+      }
+
+      const updatedNotes = notes.filter(
+        (item) => item.id !== note.id
+      );
+
+      await saveNotes(updatedNotes);
+
+      if (Platform.OS !== "web") {
+        try {
+          const audioFile = new File(note.uri);
+
+          if (audioFile.exists) {
+            audioFile.delete();
+          }
+        } catch (error) {
+          console.log("Audio file deletion error:", error);
+        }
       }
     } catch (error) {
-      console.log("Audio file deletion error:", error);
+      console.log("Delete error:", error);
+      showMessage("Error", "Could not delete recording.");
     }
-  } catch (error) {
-    Alert.alert("Error", "Could not delete recording.");
   }
-}
+
   function formatTime(seconds: number) {
     const minutes = Math.floor(seconds / 60);
     const remainingSeconds = Math.floor(seconds % 60);
@@ -266,7 +327,9 @@ async function stopPlayback() {
           value={searchText}
           onChangeText={setSearchText}/>
         {loading ? (
-          <Text style={styles.emptyText}>Loading recordings...</Text>
+          <Text style={styles.emptyText}>
+            Loading recordings...
+          </Text>
         ) : filteredNotes.length === 0 ? (
           <Text style={styles.emptyText}>
             {searchText
@@ -291,7 +354,9 @@ async function stopPlayback() {
                   {"  "}
                   {formatTime(playerStatus.currentTime)}
                   {" / "}
-                  {formatTime(playerStatus.duration || note.duration)}
+                  {formatTime(
+                    playerStatus.duration || note.duration
+                  )}
                 </Text>
               )}
               <View style={styles.actions}>
@@ -321,7 +386,8 @@ async function stopPlayback() {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.deleteButton}
-                  onPress={() => confirmDelete(note)}>
+                  onPress={() => confirmDelete(note)}
+                >
                   <Text style={styles.actionText}>Delete</Text>
                 </TouchableOpacity>
               </View>
@@ -329,30 +395,39 @@ async function stopPlayback() {
           ))
         )}
       </ScrollView>
+
       <Modal
         visible={renameNote !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setRenameNote(null)}>
+        onRequestClose={() => setRenameNote(null)}
+      >
         <View style={styles.modalBackground}>
           <View style={styles.modalCard}>
-            <Text style={styles.sectionTitle}>Rename Voice Note</Text>
+            <Text style={styles.sectionTitle}>
+              Rename Voice Note
+            </Text>
+
             <TextInput
               style={styles.searchInput}
               value={newName}
               onChangeText={setNewName}
               placeholder="Enter recording name"
-              autoFocus/>
+              autoFocus
+            />
+
             <View style={styles.actions}>
               <TouchableOpacity
                 style={styles.actionButton}
-                onPress={renameRecording}>
+                onPress={renameRecording}
+              >
                 <Text style={styles.actionText}>Save</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.deleteButton}
-                onPress={() => setRenameNote(null)}>
+                onPress={() => setRenameNote(null)}
+              >
                 <Text style={styles.actionText}>Cancel</Text>
               </TouchableOpacity>
             </View>
@@ -362,6 +437,7 @@ async function stopPlayback() {
     </SafeAreaView>
   );
 }
+
 const styles = StyleSheet.create({
   container: {
     flex: 1,
